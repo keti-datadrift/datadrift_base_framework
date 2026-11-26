@@ -1,7 +1,7 @@
 # evidently 플러그인의 열 점수 반전 — 확인 보고
 
-2026-11-27 · 대상: `ddoc-plugin-evidently` 0.1.0 · 수정: 작업 브랜치 `restructure/ddoc-top-level` 의 커밋 `1df4833`
-(원 저장소 `main` 반영 전)
+2026-11-27 · 대상: `ddoc-plugin-evidently` 0.1.0 · 수정: 작업 브랜치 `restructure/ddoc-top-level` 의 커밋 `1df4833`,
+후속 `62c66f0` (원 저장소 `main` 반영 전)
 
 ## 요약
 
@@ -151,12 +151,58 @@ for label, cur in (("3σ 이동", [rng.gauss(3, 1) for _ in range(n)]),
   `test_diff_with_evidently_is_judged_on_ddoc_scale`.
 - **호환성.** `details` 의 `p_value` 키가 `value` 와 `kind` 로 바뀝니다. 이 키를 읽는 스크립트는 고쳐야 합니다.
 
+## 후속 수정 (`62c66f0`)
+
+`1df4833` 뒤에 남겨 둔 세 가지를 고쳤고, 확인하다 드러난 실패 하나도 함께 고쳤습니다.
+
+- **열 점수는 언제나 거리입니다.** p값으로 판단한 열도 Evidently 가 1,000행이 넘는 표본에 쓰는 거리(수치 열은
+  정규화 Wasserstein, 범주 열은 Jensen–Shannon)로 한 번 더 재어 점수로 냅니다. 그 거리는 `details` 의 `distance` 와
+  `distance_test` 에 남고, p값과 판단은 그대로입니다.
+- **`drifted` 는 Evidently 의 판단입니다.** 열마다 Evidently 가 낸 드리프트 검사 결과(FAIL·SUCCESS)를 그대로 씁니다.
+  검정마다 다른 경계(K-S 는 `≤`, 에너지 거리는 `>`)를 플러그인이 다시 세우지 않습니다.
+- **검정 선택 키가 검정을 고릅니다.** 키마다 다음 검정을 쓰고, 나머지 종류의 열은 Evidently 가 고릅니다.
+  - `evidently:chi2`: 범주 열에 chi-square
+  - `evidently:wasserstein`: 수치 열에 정규화 Wasserstein
+  - `evidently:psi`: 모든 열에 PSI
+
+  검정을 지정하면 지표 이름에 표시 이름 대신 키(`chisquare`)가 남습니다. 그래서 p값 검정인지는 Evidently 의 검정
+  목록(키와 표시 이름)으로 가립니다. `TVD` 와 `Mann-Whitney` 처럼 이름에 p값이라고 적혀 있지 않은 p값 검정도
+  있습니다.
+- **시각 열은 비교하지 않습니다.** 시각 열은 ddoc 내장 비교기와 같은 규칙으로 찾고, Evidently 에 datetime 열로
+  알려 비교에서 빼게 합니다.
+  - 규칙: 시간을 뜻하는 이름이거나, 이름과 상관없이 연도 네 자리의 날짜 모양인 열. 어느 쪽이든 값의 90% 가
+    날짜·시각으로 읽혀야 합니다.
+  - `1-2` 같은 코드 값은 날짜 모양이 아니어서 범주 열로 남습니다.
+- **열 하나 때문에 실행 전체가 실패하던 문제.** 한쪽 CSV 에만 있는 열이나 값이 하나도 없는 열이 있으면 Evidently
+  가 오류를 내 결과 전체가 실패했습니다. 원 저장소 `main` 도 같습니다. 이제 그런 열은 빼고 비교하며,
+  `columns_not_compared` 의 `only_in_ref`·`only_in_cur`·`empty` 에 이름을 남깁니다.
+
+플러그인 자신의 수치(`ddoc analyze drift --detector evidently:default`, 위 재현의 데이터):
+
+| 데이터 | `1df4833` | `62c66f0` |
+|---|---|---|
+| price 만 3σ 이동, 500행 | price 1.000 · qty 0.864 · channel 0.698 | price 1.000 · qty 0.093 · channel 0.023 |
+| price 만 3σ 이동, 2,000행 | price 1.000 · qty 0.044 · channel 0.021 | 같음 |
+| 같은 분포, 2,000행 | price 0.037 · qty 0.030 · channel 0.008 | 같음 |
+| 기상 기록 `yearly-reset` | 드리프트 16/17 열, `time` 0.833 | 드리프트 15/16 열, `time` 비교하지 않음 |
+
+두 커밋 모두 `ddoc diff` 의 판정은 내장 비교기의 점수로 내립니다. 그래서 위 수치는 판정을 바꾸지 않고, `plugin_scores`
+와 `details` 에 보이는 Evidently 의 수치만 바뀝니다.
+
+- **테스트.** `test_small_samples_are_scored_by_a_distance`, `test_detector_keys_choose_the_test`,
+  `test_time_and_unpaired_columns_are_left_out`
+- **호환성.** p값으로 판단한 열의 `attribute_drifts` 값이 `1 − p` 에서 거리로 바뀌고, `details` 에 `distance`·
+  `distance_test` 가 더해집니다.
+
 ## 남은 것
 
-- 원 저장소 `main` 에 수정이 반영되지 않았습니다.
-- 위 "함께 확인한 것"의 2(시각 열)와 3(검정 선택 키)은 고치지 않았습니다. 2는 `ddoc diff` 의 판정에는 영향이
-  없고(내장 비교기가 시각 열을 뺌), Evidently 자신의 비율(`plugin_scores.overall_score`)과 `details` 에 남습니다.
-- p값 검정의 열 점수 `1 − p` 는 여전히 변화의 크기가 아닙니다. `ddoc diff` 는 이제 이 점수로 판정하지 않지만,
-  `ddoc analyze drift` 와 `plugin_scores` 에는 그대로 나옵니다.
-- 원 저장소 `main` 에서 `--detector evidently:*` 로 얻은 판정·열 점수는 다시 확인해야 합니다. 기준 데이터가
-  1,000행을 넘었다면 열 순서가 뒤집혀 있고, 그 이하라도 바뀌지 않은 열이 높게 나왔을 수 있습니다.
+- 원 저장소 `main` 에 두 수정이 반영되지 않았습니다.
+- Evidently 의 거리와 판단은 Evidently 의 척도이고, 표본 잡음을 빼지 않습니다. 그래서 이웃 행이 닮은 시간 순서
+  기록에서는 대부분의 열을 드리프트로 셉니다. 누적 열(연간 강우 등)도 그대로 비교합니다.
+  - 예: 기상 기록 `yearly-reset` 에서 Evidently 는 16열 중 15열을 드리프트로 셉니다.
+  - `ddoc diff` 의 판정은 내장 비교기가 하루 단위 잡음 검정으로 내리므로 OK 입니다.
+- 검정을 고르는 키는 네 가지뿐이고, Evidently 의 다른 검정과 기준값은 고를 수 없습니다.
+- 원 저장소 `main` 에서 `--detector evidently:*` 로 얻은 판정과 열 점수는 다시 확인해야 합니다.
+  - 기준 데이터가 1,000행을 넘었다면 열 순서가 뒤집혀 있습니다.
+  - 1,000행 이하라도 바뀌지 않은 열이 높게 나왔을 수 있습니다.
+  - 한쪽에만 있는 열이나 빈 열이 있었다면 실행이 실패했습니다.
